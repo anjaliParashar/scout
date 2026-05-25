@@ -89,10 +89,10 @@ class DesignSpaceLimits:
     # dist_y_max:     float =  0.32
     # dist_yaw_min:   float = -1.57
     # dist_yaw_max:   float =  1.57
-    object_x_min:   float = -0.18
-    object_x_max:   float = -0.06
-    object_y_min:   float =  0.14
-    object_y_max:   float =  0.28
+    object_x_min:   float = -0.5
+    object_x_max:   float = -0.1
+    object_y_min:   float =  0.0
+    object_y_max:   float =  0.4
 
     cam_dx_min:     float = -0.025
     cam_dx_max:     float =  0.025
@@ -105,9 +105,9 @@ class DesignSpaceLimits:
     contrast_max:   float =  1.25
 
     dist_x_min:     float = -0.5
-    dist_x_max:     float = 0.0
+    dist_x_max:     float = -0.1
     dist_y_min:     float =  0.0
-    dist_y_max:     float =  0.5
+    dist_y_max:     float =  0.4
     dist_yaw_min:   float = -3.14
     dist_yaw_max:   float =  3.14
     n_grid:         int   =  3

@@ -20,7 +20,19 @@ import numpy as np
 
 from utils.toy2D.domain import make_grid, latent_target_fn, diamond_membership
 
-
+import matplotlib
+fontsize = 40
+parameters = {
+    'font.family': 'Times New Roman',
+    'axes.labelsize': fontsize,
+    'axes.titlesize': fontsize,
+    'xtick.labelsize': fontsize,
+    'ytick.labelsize': fontsize,
+    'legend.fontsize': fontsize
+}
+plt.rcParams.update(parameters)
+matplotlib.rcParams['pdf.fonttype'] = 42
+matplotlib.rcParams['ps.fonttype'] = 42
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -65,16 +77,16 @@ def plot_gp_mean_heatmap(
     mean    = mean.reshape(XX.shape)
 
     fig, ax = plt.subplots(figsize=figsize)
-    im = ax.contourf(XX, YY, mean, levels=30, cmap="viridis")
-    plt.colorbar(im, ax=ax, label="GP mean")
+    ax.contourf(XX, YY, mean, levels=30, cmap="viridis")
+    
     _draw_diamonds(ax)
 
     ax.scatter(X_init[:, 0], X_init[:, 1], s=35, color="white",
                edgecolors="k", zorder=4, label="initial")
     if len(X_new) > 0:
-        ax.scatter(X_new[:, 0], X_new[:, 1], s=50, marker="*",
+        im = ax.scatter(X_new[:, 0], X_new[:, 1], s=50, marker="*",
                    color="red", zorder=5, label=f"acquired ({n_rounds} rounds)")
-
+    plt.colorbar(im, ax=ax, label="GP mean")
     ax.set_xlim(-3, 3); ax.set_ylim(-3, 3)
     ax.set_xlabel("x₁"); ax.set_ylabel("x₂")
     ax.set_title(title)
@@ -113,7 +125,7 @@ def plot_comparison_grid(
     latent = latent_target_fn(X_grid).reshape(XX.shape)
 
     nrows = (len(strategies) + ncols - 1) // ncols
-    fig, axes = plt.subplots(nrows, ncols, figsize=(ncols * 6, nrows * 5))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(16,6))
     axes_flat = axes.ravel() if hasattr(axes, "ravel") else [axes]
 
     for ax, s in zip(axes_flat, strategies):
@@ -125,18 +137,23 @@ def plot_comparison_grid(
         mean, _ = gp_predict(gp, X_grid)
         mean = mean.reshape(XX.shape)
 
-        im = ax.contourf(XX, YY, mean, levels=30, cmap="viridis")
+        ax.contourf(XX, YY, mean, levels=30, cmap="viridis")
         ax.contour(XX, YY, latent, levels=[0.0], colors="k",
                    linewidths=1.5, linestyles="--")
-        ax.scatter(X_init[:, 0], X_init[:, 1], s=30, color="white",
+        ax.scatter(X_init[:, 0], X_init[:, 1], s=50, color="black",
                    edgecolors="k", zorder=4, label="initial")
-        ax.scatter(X_new[:, 0], X_new[:, 1], s=90, marker="*",
-                   color="red", zorder=5, label=f"acquired ({n_rounds}r)")
-        plt.colorbar(im, ax=ax)
-        ax.set_title(f"{s.upper()} | GP fit after {n_rounds} rounds")
+        im = ax.scatter(X_new[:, 0], X_new[:, 1], s=120, marker="*",
+                   c= np.arange(len(X_new)), cmap = 'Reds',zorder=5, label=f"acquired")
+        # plt.colorbar(im, ax=ax,fontsize=15)
+        cbar = plt.colorbar(im, ax=ax)
+        cbar.ax.tick_params(labelsize=15)
+        cbar.set_label("# evaluationss", fontsize=20)
+        # ax.set_title(f"{s.upper()} | GP fit after {n_rounds} rounds")
+        ax.tick_params(axis="x", labelsize=15)  
+        ax.tick_params(axis="y", labelsize=15)
         ax.set_xlim(-3, 3); ax.set_ylim(-3, 3)
-        ax.set_xlabel("x₁"); ax.set_ylabel("x₂")
-        ax.legend(loc="upper right", fontsize=7)
+        ax.set_xlabel("$x_1$",fontsize=20); ax.set_ylabel("$x_2$",fontsize=20)
+        ax.legend(loc="lower center", fontsize=20)
 
     for ax in axes_flat[len(strategies):]:
         ax.set_visible(False)

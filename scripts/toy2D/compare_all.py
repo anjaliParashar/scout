@@ -49,7 +49,19 @@ from utils.baseline.importance_sampling_baseline import importance_sampling_acqu
 from utils.baseline.gp_micv_baseline import gp_micv_acquisition
 from utils.baseline.bnn_cv_baseline import train_bnn_surrogate, bnn_cv_acquisition
 from utils.baseline.bams_baseline import bas_acquisition
-
+import matplotlib
+# fontsize = 40
+# parameters = {
+#     'font.family': 'Times New Roman',
+#     'axes.labelsize': fontsize,
+#     'axes.titlesize': fontsize,
+#     'xtick.labelsize': fontsize,
+#     'ytick.labelsize': fontsize,
+#     'legend.fontsize': fontsize
+# }
+# plt.rcParams.update(parameters)
+# matplotlib.rcParams['pdf.fonttype'] = 42
+# matplotlib.rcParams['ps.fonttype'] = 42
 
 # ---------------------------------------------------------------------------
 # Strategy runner
@@ -62,8 +74,8 @@ def _pool_remove(pool: np.ndarray, idx: np.ndarray) -> np.ndarray:
 
 
 def _micv_select(pool, X_support, gp, batch_size, iteration,
-                 n_clusters=20, radius_quantile=0.90, pi_new=0.18,
-                 eps_exist=0.04, tau_scale=1.3, novelty_radius=0.75,
+                 n_clusters=10, radius_quantile=0.90, pi_new=0.18,
+                 eps_exist=0.04, tau_scale=1.3, novelty_radius=0.5,
                  gamma=0.25, random_state=0):
     """Inline MI+CV selection — uses fit_support_and_compute_mi, matching run_mi_cv.py."""
     mi_vals, _, _,_,_,_ = fit_support_and_compute_mi(
@@ -81,7 +93,8 @@ def _micv_select(pool, X_support, gp, batch_size, iteration,
     mi_vals = np.nan_to_num(mi_vals)
     frac     = 0.05 if iteration > 2 else 0.12
     valid    = np.where(np.isfinite(mi_vals))[0]
-    n_top    = max(20, int(frac * len(valid)))
+    n_top    = max(500, int(frac * len(valid)))
+    print(n_top)
     top_idx  = valid[np.argsort(mi_vals[valid])[::-1][:n_top]]
     cv_top   = compute_cv_batch(gp, pool[top_idx])
     cv_full  = np.full(len(pool), np.nan)
@@ -184,7 +197,8 @@ def run_strategy(name, X_init, y_real_init, pool_X, args, seed_offset=0):
 # Main
 # ---------------------------------------------------------------------------
 
-STRATEGIES = ["random", "is", "gp_cv", "gp_micv", "bams"]
+# STRATEGIES = ["random", "is", "gp_cv", "gp_micv", "bams"]
+STRATEGIES = [ "gp_micv"]
 
 
 def main(args):

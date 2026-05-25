@@ -46,7 +46,8 @@ GAMMA = 0.0   # failure threshold: f_real(x) <= GAMMA → failure
 def sample_designs(n: int, seed: int = None) -> np.ndarray:
     """Sample n 2-D designs from the Gaussian input distribution."""
     rng = np.random.default_rng(seed)
-    x = rng.multivariate_normal(MU_X, SIGMA_X, size=n).astype(np.float32)
+    x   = rng.uniform(-3.0, 3.0, size=(n, 2)).astype(np.float32)
+    # x = rng.multivariate_normal(MU_X, SIGMA_X, size=n).astype(np.float32)
     return np.clip(x, -3.0, 3.0)
 
 
@@ -96,14 +97,25 @@ def sim_mean_fn(x: np.ndarray) -> np.ndarray:
     # )
     base = np.maximum(
     diamond_score(xs, C1, R1 * 1.05),
-        0.05 * diamond_score(xs, C2, R2 * 0.95),   # 15% strength for C2
+        0.1 * diamond_score(xs, C2, R2 * 0.95),   # 15% strength for C2
     )
+    # return (
+    #     0.95 * np.tanh(2.0 * base)
+    #     + 0.16 * np.sin(0.8 * x[..., 0] + 0.3)
+    #     - 0.02
+    # )
     return (
-        0.95 * np.tanh(2.0 * base)
-        + 0.16 * np.sin(0.8 * x[..., 0] + 0.3)
-        - 0.02
+        1.15 * np.tanh(2.4 * base)          # ← match real's amplitude and steepness
+        + 0.10 * np.sin(1.1 * x[..., 0])    # ← match real's sinusoidal terms exactly
+        - 0.08 * np.cos(0.9 * x[..., 1])    # ← so they cancel outside the diamonds
+        # no constant offset — real has none
     )
+# base = np.maximum(
+#         diamond_score(xs, C1, R1 * 1.05),
+#         0.05 * diamond_score(xs, C2, R2 * 0.95),  # keep C2 weak if intended
+#     )
 
+    
 
 def sim_var_fn(x: np.ndarray) -> np.ndarray:
     """Homoscedastic simulation noise (larger than real)."""

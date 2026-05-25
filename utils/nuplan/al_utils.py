@@ -92,7 +92,7 @@ def select_batch(
 
     n = len(shortlist_global_idx)
 
-    if iteration > 10:
+    if iteration > 25:
         if corr_mode not in {"abs", "raw"}:
             raise ValueError("corr_mode must be 'abs' or 'raw'.")
         # Stage 1: MI-rich pool
@@ -229,13 +229,13 @@ def add_common_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     p.add_argument("--force-tsne", action="store_true",
                    help="Ignore cache and recompute t-SNE.")
     p.add_argument("--cpu",          action="store_true")
-    p.add_argument("--dropout",      type=float, default=0.10)
+    p.add_argument("--dropout",      type=float, default=0.05)
     p.add_argument("--lr",           type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-6)
     p.add_argument("--batch-size",   type=int,   default=4096)
     p.add_argument("--n-pair-local", type=int,   default=10)
     p.add_argument("--k-unpaired",   type=int,   default=20)
-    p.add_argument("--cv-radius",    type=float, default=1.5)
+    p.add_argument("--cv-radius",    type=float, default=2.0)
     p.add_argument("--n-hooks",      type=int,   default=20,
                    help="Number of low-TTC hook anchors to overlay on every plot.")
     p.add_argument("--hook-quantile",type=float, default=0.05,

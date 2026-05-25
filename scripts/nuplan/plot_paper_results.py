@@ -33,7 +33,16 @@ Example
 python scripts/nuplan/plot_paper_results.py \
     --encoder-path   outputs/nuplan/encoder/encoder_weights.pt \
     --results-dir    outputs/nuplan/baselines \
-    --methods        random is bnn_cv bams_encoded scout \
+    --methods        random is bnn_cv bnn_is bams_encoded scout bnn_rs\
+    --hook-path      outputs/nuplan/baselines/scout/hook_global_idx.npy \
+    --n-init         10 \
+    --threshold      0.3 \
+    --output-dir     outputs/nuplan/paper_plots
+
+python scripts/nuplan/plot_paper_results.py \
+    --encoder-path   outputs/nuplan/encoder/encoder_weights.pt \
+    --results-dir    outputs/nuplan/baselines \
+    --methods        random is bnn_cv bams_encoded scout bnn_rs\
     --hook-path      outputs/nuplan/baselines/scout/hook_global_idx.npy \
     --n-init         10 \
     --threshold      0.5 \
@@ -58,8 +67,10 @@ from utils.nuplan.encoder_model import ScenarioEncoder
 from utils.nuplan.bnn_utils     import HeteroBNNEmbedding, train_bnn, batched_posterior_draws
 from utils.nuplan.paper_utils   import (
     load_method_outputs, retention_recall_curve,
+    cumulative_avg_ttc_curve, prediction_accuracy_on_failures,
 )
 from utils.baseline.bnn_cv_baseline import train_bnn_surrogate
+
 
 import torch
 
@@ -140,7 +151,7 @@ def _build_ranking_scores(
     """
     N = len(y_target)
 
-    if method in ("scout", "bnn_cv", "bams_encoded"):
+    if method in ("scout", "bnn_cv", "bams_encoded", "bnn_rs"):
         # All three use a BNN surrogate in the nuplan setting
         return _bnn_ranking_score(
             train_idx, y_target, X_all, device, n_bnn_draws, bnn_epochs,
@@ -156,6 +167,7 @@ def _build_ranking_scores(
         scores[train_idx] = -y_cv[train_idx]   # IS score for observed points only
         return scores
         # return -y_cv
+    
 
     elif method == "random":
         # Average over multiple random shuffles → expected diagonal
@@ -176,11 +188,12 @@ def _build_ranking_scores(
 _STYLE = {
     "scout":        dict(color="#e41a1c", lw=2.2, ls="-",  label="Our"),
     "random":       dict(color="#999999", lw=1.5, ls="--", label="Random"),
-    "is":           dict(color="#ff7f00", lw=1.5, ls="--", label="IS (sim)"),
+    "bnn_rs":           dict(color="#ff7f00", lw=1.5, ls="--", label="BNN-RS"),
     "bnn_cv":       dict(color="#4daf4a", lw=1.5, ls="-.", label="BNN-CV"),
     "bams_encoded": dict(color="#377eb8", lw=1.8, ls=":",  label="BAMS"),
-    "gp_micv":      dict(color="#984ea3", lw=1.5, ls="-.", label="GP MI+CV"),
-    "gp_cv":        dict(color="#a65628", lw=1.5, ls=":",  label="GP-CV"),
+    "bnn_c":      dict(color="#984ea3", lw=1.5, ls="-.", label="BNN-C"),
+    # "gp_micv":      dict(color="#984ea3", lw=1.5, ls="-.", label="GP MI+CV"),
+    # "gp_cv":        dict(color="#a65628", lw=1.5, ls=":",  label="GP-CV"),
 }
 
 def _style(name: str) -> dict:
@@ -197,34 +210,39 @@ def _save(fig, path: Path, dpi: int = 200):
 # Plot 1 — Retention-recall curve
 # ---------------------------------------------------------------------------
 
-def plot_retention_recall(
-    retention_data: dict,     # {method: (retention, recall)} from retention_recall_curve
-    p_gamma_N:      int,
-    output_path:    Path,
+def plot_cumulative_avg_ttc(
+    method_data: dict,
+    n_init:      int,
+    output_path: Path,
+    threshold:   float = 0.3,
 ):
     """
-    Retention-recall curves for all methods.
-    X-axis is retention k scaled by p_gamma_N (number of true failures).
-    X=1 → retained exactly p_gamma_N scenarios; X=5 → retained 5× that.
+    Cumulative running average of closed_loop_TTC vs number of samples.
+
+    Each point on the curve is the mean TTC of all scenarios collected up
+    to that point.  A method targeting failure regions (low TTC) will trend
+    downward; a method covering the space broadly will hover near the dataset
+    mean.
+
+    X-axis starts at n_init + 1 so all methods share the same origin.
     """
     fig, ax = plt.subplots(figsize=(7, 4.5))
 
-    for name, (ret, rec) in retention_data.items():
+    for name, d in method_data.items():
         st = _style(name)
-        ax.plot(ret, rec,
+        ax.plot(d["n_samples_ttc"], d["running_avg"],
                 color=st["color"], lw=st["lw"], ls=st["ls"], label=st["label"])
 
-    # Reference: perfect ranker diagonal
-    ax.plot([0, 1], [0, 1], color="k", lw=0.8, ls=":", alpha=0.4,
-            label="Perfect ranker")
+    if n_init > 0:
+        ax.axvline(n_init, color="k", lw=0.8, ls=":", alpha=0.5,
+                   label=f"End of seed (n={n_init})")
 
-    ax.set_xlabel(f"Retention (× p\u03b3N = {p_gamma_N} failures)", fontsize=20)
-    ax.set_ylabel("Recall", fontsize=11)
-    ax.set_title("Retention-recall\n"
-                 "(higher recall at low retention = better ranker)", fontsize=20)
-    ax.set_xlim(0, None)
-    ax.set_ylim(0, 1.02)
-    ax.legend(fontsize=20, framealpha=0.9)
+    ax.set_xlabel("Number of samples collected", fontsize=11)
+    ax.set_ylabel("Cumulative average closed_loop_TTC", fontsize=11)
+    ax.set_title(f"Cumulative average TTC vs samples\n"
+                 f"(lower = method finds more failures, γ={threshold})",
+                 fontsize=11)
+    ax.legend(fontsize=9, framealpha=0.9)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     _save(fig, output_path)
@@ -267,9 +285,12 @@ def plot_hook_distance(
     output_path: Path,
 ):
     fig, ax = plt.subplots(figsize=(7, 4))
+
     for name, d in method_data.items():
         st = _style(name)
-        ax.plot(d["n_samples_hook"], d["avg_hook_dist"],
+        # ax.plot(d["n_samples_hook"], d["avg_hook_dist"],
+        #         color=st["color"], lw=st["lw"], ls=st["ls"], label=st["label"])
+        ax.plot(d["positive_sample"],
                 color=st["color"], lw=st["lw"], ls=st["ls"], label=st["label"])
     if n_init > 0:
         ax.axvline(n_init, color="k", lw=0.8, ls=":", alpha=0.5,
@@ -294,10 +315,12 @@ def plot_all(
     p_gamma_N:      int,
     n_init:         int,
     output_dir:     Path,
+    threshold:      float = 0.3,
 ):
     # Individual files
-    plot_retention_recall(retention_data, p_gamma_N,
-                          output_dir / "01_retention_recall.pdf")
+    plot_cumulative_avg_ttc(method_data, n_init,
+                            output_dir / "01_cumulative_avg_ttc.pdf",
+                            threshold=threshold)
     plot_pairwise_diversity(method_data, n_init,
                             output_dir / "02_pairwise_diversity.pdf")
     plot_hook_distance(method_data, n_init,
@@ -306,33 +329,33 @@ def plot_all(
     # Combined 1×3 panel
     fig, axes = plt.subplots(1, 3, figsize=(18, 4.5))
 
-    # Panel 1: retention-recall
-    for name, (ret, rec) in retention_data.items():
+    # Panel 1: cumulative average TTC
+    for name, d in method_data.items():
         st = _style(name)
-        axes[0].plot(ret, rec,
+        axes[0].plot(d["n_samples_ttc"], d["running_avg"],
                      color=st["color"], lw=st["lw"], ls=st["ls"], label=st["label"])
-    axes[0].plot([0, 1], [0, 1], color="k", lw=0.8, ls=":", alpha=0.4,
-                 label="Perfect ranker")
-    axes[0].set_xlabel(f"Retention (× p\u03b3N={p_gamma_N})", fontsize=20)
-    axes[0].set_ylabel("Recall", fontsize=20)
-    axes[0].set_title("Retention-recall\n(higher = better ranker)", fontsize=20)
-    axes[0].set_xlim(0, None)
-    axes[0].set_ylim(0, 1.02)
+    if n_init > 0:
+        axes[0].axvline(n_init, color="k", lw=0.8, ls=":", alpha=0.5)
+    axes[0].set_xlabel("Number of samples collected", fontsize=20)
+    axes[0].set_ylabel("Cumulative avg. TTC", fontsize=20)
+    axes[0].set_title("Cumulative average TTC vs samples\n"
+                      "(lower = method finds more failures)", fontsize=20)
 
     # Panels 2 & 3
     for name, d in method_data.items():
         st  = _style(name)
         kw  = dict(color=st["color"], lw=st["lw"], ls=st["ls"], label=st["label"])
         axes[1].plot(d["n_samples_div"],  d["mean_pairwise_dist"], **kw)
-        axes[2].plot(d["n_samples_hook"], d["avg_hook_dist"],      **kw)
+        # axes[2].plot(d["n_samples_hook"], d["avg_hook_dist"],      **kw)
+        axes[2].plot(d["positive_sample"],      **kw)
 
     axes[1].set_xlabel("# samples", fontsize=20)
     axes[1].set_ylabel("Mean pairwise dist. (encoded)", fontsize=20)
     axes[1].set_title("Sample diversity\n(higher = broader coverage)", fontsize=20)
 
     axes[2].set_xlabel("# samples", fontsize=20)
-    axes[2].set_ylabel("Avg. dist. to nearest hook", fontsize=20)
-    axes[2].set_title("Proximity to hooks\n(lower = nearer to failures)", fontsize=20)
+    axes[2].set_ylabel("Positive sample count", fontsize=20)
+    axes[2].set_title("No. of failure scenarios for closed TTC less than 0.3", fontsize=20)
 
     for ax in axes[1:]:
         if n_init > 0:
@@ -341,13 +364,13 @@ def plot_all(
     for ax in axes:
         # ax.legend(fontsize=20, framealpha=0.9)
         ax.grid(alpha=0.3)
-    # axes[0].legend(fontsize=20, ncols=5,framealpha=0.9)
+    axes[0].legend(fontsize=10, ncols=5,framealpha=0.9)
     axes[0].legend(
-        fontsize=20,
+        fontsize=10,
         ncols=5,
         framealpha=0.9,
         loc="lower center",
-        bbox_to_anchor=(0.5, 1.2),
+        bbox_to_anchor=(0.5, 1.5),
     )
     fig.tight_layout()
     _save(fig, output_dir / "00_combined_panel.pdf")
@@ -418,10 +441,12 @@ def main(args):
                 n_init          = args.n_init,
                 step            = args.step,
             )
+
+ 
             method_data[method] = data
             T = len(data["train_indices"])
             print(f"       {T} total samples  |  "
-                  f"final hook dist = {data['avg_hook_dist'][-1]:.4f}")
+                  f"final P.S. = {data['positive_sample'][-1]:.4f}")
         except FileNotFoundError as e:
             print(f"[WARN] {method}: {e}")
 
@@ -468,14 +493,58 @@ def main(args):
             if k <= len(rec):
                 print(f"       recall @ {mult}×p\u03b3N = {rec[k-1]:.3f}")
 
+    # ── Prediction accuracy on ground-truth failures ──────────────────────
+    print(f"\n[INFO] Prediction accuracy on ground-truth failures "
+          f"(TTC <= {args.threshold}):")
+    print(f"{'Method':<20s}  {'n_failures':>10}  "
+          f"{'mean_accuracy':>14}  {'min_accuracy':>13}  "
+          f"{'mean_abs_err':>13}  {'mean_rel_err':>13}")
+    print("-" * 90)
+
+    for method, data in method_data.items():
+        train_idx = data["train_indices"]
+        try:
+            # Reuse the BNN prediction if already available, otherwise
+            # build ranking scores which includes BNN predictions
+            bnn_scores = _build_ranking_scores(
+                method          = method,
+                train_idx       = train_idx,
+                X_all           = X_all,
+                y_target        = y_target,
+                y_cv            = y_cv,
+                device          = device,
+                bnn_epochs      = args.bnn_epochs,
+                n_bnn_draws     = args.n_bnn_draws,
+                n_random_seeds  = args.n_random_seeds,
+            )
+            # Convert ranking score back to BNN mean prediction
+            # (ranking score = -bnn_mean for BNN methods, -y_cv for IS, random)
+            if method in ("scout", "bnn_cv", "bams_encoded", "bnn_rs"):
+                bnn_preds = -bnn_scores   # undo the negation
+            else:
+                bnn_preds = -bnn_scores   # use as-is for IS / random (y_cv)
+
+            acc = prediction_accuracy_on_failures(
+                y_target  = y_target,
+                bnn_preds = bnn_preds,
+                threshold = args.threshold,
+            )
+            print(f"  {method:<20s}  {acc['n_failures']:>10d}  "
+                  f"{acc['mean_accuracy']:>14.4f}  {acc['min_accuracy']:>13.4f}  "
+                  f"{acc['mean_abs_err']:>13.4f}  {acc['mean_rel_err']:>13.4f}")
+        except Exception as e:
+            print(f"  {method:<20s}  [ERROR: {e}]")
+    print()
+
     # ── Plot ───────────────────────────────────────────────────────────────
-    print(f"\n[INFO] Plotting → {out_dir}")
+    print(f"[INFO] Plotting → {out_dir}")
     plot_all(
         retention_data = retention_data,
         method_data    = method_data,
         p_gamma_N      = p_gamma_N,
         n_init         = args.n_init,
         output_dir     = out_dir,
+        threshold      = args.threshold,
     )
     print("\n[DONE]")
 
@@ -494,19 +563,19 @@ def build_parser():
     p.add_argument("--results-dir",     type=str, required=True,
                    help="Root dir containing one sub-dir per method")
     p.add_argument("--methods",         type=str, nargs="+",
-                   default=["random", "is", "bnn_cv", "bams_encoded", "scout"])
+                   default=["random", "is", "bnn_cv", "bams_encoded", "scout", "bnn_random", "bnn_is"])
     p.add_argument("--hook-path",       type=str, required=True,
                    help="hook_global_idx.npy from scout/3_combine run")
     p.add_argument("--n-init",          type=int, default=50,
                    help="Initial seed size (reference line on diversity/hook plots)")
-    p.add_argument("--threshold",       type=float, default=0.43,
+    p.add_argument("--threshold",       type=float, default=0.3,
                    help="γ: failure threshold on closed_loop_TTC "
                         "(paper uses 0.43 for 1%% failure rate)")
     p.add_argument("--max-retention",   type=float, default=10.0,
                    help="Cap x-axis of retention-recall at this multiple of p_gamma_N")
     p.add_argument("--step",            type=int, default=1,
                    help="Evaluate diversity/hook metrics every N samples")
-    p.add_argument("--bnn-epochs",      type=int, default=300,
+    p.add_argument("--bnn-epochs",      type=int, default=1300,
                    help="BNN epochs for retention-recall scoring "
                         "(fewer than AL training is fine — only ranking matters)")
     p.add_argument("--n-bnn-draws",     type=int, default=50,

@@ -24,9 +24,9 @@ implementing their ranking scores here.
 
 Example
 -------
-python scripts/plot_simpler_results.py \\
-    --method-dirs scout=./results/scout/final random=./results/random/final \\
-    --failure-threshold 1.0 \\
+python scripts/simpler/plot_simpler_results.py \
+    --method-dirs scout=./results/scout/final random=./results/random/final \
+    --failure-threshold 1.0 \
     --output-dir ./results/plots
 """
 

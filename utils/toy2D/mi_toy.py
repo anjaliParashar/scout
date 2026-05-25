@@ -292,8 +292,8 @@ def _local_ball_samples(x0: np.ndarray, radius: float, n: int) -> np.ndarray:
 def compute_cv_batch(
     gp,
     X_query:    np.ndarray,
-    R_local:    float = 0.35,
-    n_pair:     int   = 20,
+    R_local:    float = 0.1,
+    n_pair:     int   = 100,
     k_unpaired: int   = 120,
     n_f_draws:  int   = 32,
     clip:       float = 1.0,

@@ -76,7 +76,7 @@ def gp_micv_acquisition(
     idx : (batch_size,) int array into pool_X
     """
     # Adapt fraction based on iteration (match notebook behaviour)
-    if iteration > 3:
+    if iteration > 6:
         top_mi_frac = min(top_mi_frac, 0.05)
         # novelty_radius=0.1
 

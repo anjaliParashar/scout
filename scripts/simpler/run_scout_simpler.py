@@ -20,15 +20,14 @@ Sequential rounds (n_rounds=20, batch_size=2):
 
 Example
 -------
-python scripts/run_scout_simpler.py \
+python scripts/simpler/run_scout_simpler.py \
     --logging-root ./results/scout \
-    --pool-size 500 \
-    --n-init 20 \
+    --pool-size 1000 \
+    --n-init 10 \
     --n-rounds 20 \
     --batch-size 2 \
-    --n-seeds 2 \
+    --n-seeds 1 \
     --seed 42 \
-    --dry-run
 """
 
 import argparse
@@ -50,9 +49,9 @@ from utils.simpler.scout_simpler import scout_acquisition
 # ---------------------------------------------------------------------------
 """python scripts/simpler/run_scout_simpler.py \
     --logging-root ./results/scout \
-    --pool-size 500 \
-    --n-init 1 \
-    --n-rounds 20 \
+    --pool-size 1000 \
+    --n-init 10 \
+    --n-rounds 40 \
     --batch-size 2 \
     --n-seeds 1 \
     --seed 42
@@ -105,7 +104,6 @@ def main(args):
     limits = DesignSpaceLimits(n_grid=args.n_grid)
     pool   = build_scenario_pool(limits=limits, n_random=args.pool_size,
                                  seed=args.seed)
-    breakpoint()
     print(f"[SCOUT] Pool: {len(pool)} scenarios")
 
     state = ALState(pool=pool)
@@ -114,7 +112,7 @@ def main(args):
     # Target: n_init scenarios × n_seeds seeds
     # Proxy:  5 × n_init scenarios × n_seeds seeds
     #   = n_init paired (same as target) + 4 × n_init proxy-only
-    n_init_proxy = 2 * args.n_init   # total proxy scenarios
+    n_init_proxy = 5 * args.n_init   # total proxy scenarios
 
     # Draw all init indices at once (no replacement, from full pool)
     all_init_local = rng.choice(len(state.pool), n_init_proxy, replace=False)
@@ -129,6 +127,7 @@ def main(args):
         sc = state.pool[local_idx]
         scenario_dir = f"{args.logging_root}/{i}"
         scenario_dir_path = Path(scenario_dir)
+        breakpoint()
         scenario_dir_path.mkdir(parents=True, exist_ok=True)
         print(f"  [INIT target {i+1}/{args.n_init}] scenario_id={sc.scenario_id}")
         base = args.seed + i * 100
@@ -164,9 +163,7 @@ def main(args):
 
     # ── AL rounds ─────────────────────────────────────────────────────────
     for t in range(args.n_rounds):
-        scenario_dir = f"{args.logging_root}/AL_{t}"
-        scenario_dir_path = Path(scenario_dir)
-        scenario_dir_path.mkdir(parents=True, exist_ok=True)
+        
         print(f"\n{'='*60}")
         print(f"[SCOUT ROUND {t:02d}/{args.n_rounds-1}]  "
               f"target={len(state.train)}  pool={len(state.pool)}")
@@ -175,18 +172,23 @@ def main(args):
         if len(state.pool) < args.batch_size:
             print("[STOP] Pool exhausted.")
             break
+        
+        
 
         batch = scout_acquisition(
             state      = state,
             batch_size = args.batch_size,
             iteration  = t,
-            random_state = args.seed + t,
+            random_state = args.seed,
             bnn_epochs = args.bnn_epochs,
             device     = args.device,
         )
         print(f"  Acquired: {[s.scenario_id for s in batch]}")
 
         for j, sc in enumerate(batch):
+            scenario_dir = f"{args.logging_root}/AL_{t}_{j}"
+            scenario_dir_path = Path(scenario_dir)
+            scenario_dir_path.mkdir(parents=True, exist_ok=True)
             print(f"  [EVAL {j+1}/{len(batch)}] scenario_id={sc.scenario_id}")
             base = args.seed + 100_000 + t * 10_000 + j * 100
             y_target, y_proxy = _eval_both(sc, args.n_seeds,

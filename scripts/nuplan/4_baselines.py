@@ -18,13 +18,6 @@ Baselines
 
 Example
 -------
-COMMON="--parquet /path/to/nuplan.parquet \
-        --random-state 42 \
-        --n-sample 10 \
-        --n-acq-iters 20 \
-        --batch-acq-size 5 \
-        --remove-unknown"
- python scripts/nuplan/4_baselines.py --baseline bams_encoded     --encoder-path outputs/nuplan/encoder/encoder_weights.pt     $COMMON 
 # Step 1 (once): train the encoder
 python scripts/nuplan/train_encoder.py \\
     --parquet /path/to/nuplan.parquet \\
@@ -37,6 +30,8 @@ python scripts/nuplan/4_baselines.py --baseline bnn_cv       ...
 python scripts/nuplan/4_baselines.py --baseline bams_encoded \\
     --encoder-path outputs/nuplan/encoder/encoder_weights.pt \\
     --encoded-path outputs/nuplan/encoder/Z_encoded.npy
+
+python scripts/nuplan/4_baselines.py $COMMON --baseline bams_encoded --encoder-path outputs/nuplan/encoder/encoder_weights.pt --output-dir   outputs/nuplan/baselines/bams_encoded --n-acq-iters 20 --batch-acq-size 6  --candidate-pool-size 5000 --bams-threshold 0.2 --bams-lf-cost 0.1 --bams-n-clusters 5 --bams-gp-max-train 200      
 """
 
 import argparse
@@ -64,7 +59,9 @@ from utils.baseline.bnn_cv_baseline              import (
 from utils.baseline.bams_baseline  import bams_acquisition
 from utils.baseline.scout_baseline  import run_scout
 
-
+from utils.baseline.bnn_c_baseline  import (
+    train_failure_classifier, bnn_c_acquisition,
+)
 # ---------------------------------------------------------------------------
 # Encoder loader
 # ---------------------------------------------------------------------------
@@ -100,58 +97,49 @@ def _bams_encoded_acquisition(
     Z_encoded:       np.ndarray,   # (N, 12) encoded space for ALL points
     y_target:        np.ndarray,   # (N,) high-fidelity metric (closed_loop_TTC)
     y_cv:            np.ndarray,   # (N,) low-fidelity metric  (open_loop_TTC)
-    gp_hf,                         # GP trained on high-fidelity observations
-    gp_lf,                         # GP trained on low-fidelity observations (may be same)
-    batch_size:      int,
+    gp_mf,                         # Single augmented GP trained on [z, fidelity_code]
+    batch_size:      float,        # budget in HF cost units
     threshold:       float,
     lf_cost:         float = 0.15,
     n_clusters:      int   = 6,
     random_state:    int   = 0,
 ) -> tuple:
     """
-    Run BAMS in the 12-dim encoded space with two fidelity levels:
-      Level 0 (HF): closed_loop_TTC  — cost 1.0
-      Level 1 (LF): open_loop_TTC    — cost lf_cost
+    Run BAMS in the 12-dim encoded space using the new augmented-GP API.
 
-    The GP models the real-valued performance metric in encoded space.
-    All pool points are available at both fidelities.
+    The new bams_baseline.py uses a SINGLE multi-fidelity GP trained on
+    augmented inputs [z, fidelity_code] where:
+        fidelity_code = 1.0 for high-fidelity (closed_loop_TTC)
+        fidelity_code = 0.0 for low-fidelity  (open_loop_TTC)
+
+    Both HF and LF actions are scored by their reduction in HIGH-FIDELITY
+    target uncertainty — this is the key correction in the new version.
+
+    The caller is responsible for training gp_mf on the combined augmented
+    dataset before calling this function (see the bams_encoded branch below).
 
     Returns
     -------
     hf_local_idx : indices into pool_global_idx selected for high-fidelity eval
     lf_local_idx : indices into pool_global_idx selected for low-fidelity eval
     """
-    Z_pool = Z_encoded[pool_global_idx]
+    Z_pool = Z_encoded[pool_global_idx].astype(np.float64)
     lf_idx = np.arange(len(pool_global_idx))   # all pool points have LF available
 
-    pool_Z: np.ndarray,
-    gp_high,
-    gp_low,
-    total_budget: float,
-    high_threshold: float,
-    low_threshold: Optional[float] = None,
-    high_cost: float = 1.0,
-    low_cost: float = 0.2,
-    n_clusters: int = 6,
-    eta: float = 1.5,
-    random_state: int = 0,
-    low_fidelity_available_idx: Optional[Sequence[int]] = None,
-    exclude_high_idx: Optional[Iterable[int]] = None,
-    exclude_low_idx: Optional[Iterable[int]] = None,
-
-    selected_local, selected_fid = bams_acquisition(
-        pool_Z            = Z_pool,
-        gp_hf                = gp_hf,
-        gp_lf                = gp_lf,
-        batch_size        = batch_size,
-        threshold         = threshold,
-        n_clusters        = min(n_clusters, max(2, len(pool_global_idx) // 5)),
-        low_fidelity_idx  = lf_idx,
-        low_fidelity_cost = lf_cost,
-        random_state      = random_state,
+    selected_local, selected_fid, _ = bams_acquisition(
+        pool_Z                    = Z_pool,
+        gp_mf                     = gp_mf,
+        total_budget              = float(batch_size),
+        high_threshold            = threshold,
+        high_cost                 = 1.0,
+        low_cost                  = lf_cost,
+        n_clusters                = min(n_clusters, max(2, len(pool_global_idx) // 5)),
+        random_state              = random_state,
+        low_fidelity_available_idx = lf_idx,
     )
-    hf_local = selected_local[selected_fid == 0]
-    lf_local = selected_local[selected_fid == 1]
+    # New API returns string fidelity array ("high" / "low")
+    hf_local = selected_local[selected_fid == "high"]
+    lf_local = selected_local[selected_fid == "low"]
     return hf_local, lf_local
 
 
@@ -162,8 +150,9 @@ def _bams_encoded_acquisition(
 def main(args):
     set_seed(args.random_state)
     device = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
-    out    = Path(args.output_dir)
+    out    = Path(f"{args.output_dir}/nuplan/baselines/{args.baseline}")
     out.mkdir(parents=True, exist_ok=True)
+
 
     # ── Load data ──────────────────────────────────────────────────────────
     df = load_and_prepare(
@@ -289,37 +278,115 @@ def main(args):
             batch_global_hf = pool_idx[batch_local]
             batch_global_lf = np.array([], dtype=int)
 
+        elif args.baseline == "bnn_c":
+            # ── BNN-C: train failure classifier on 20k proxy points ──────────
+            # Train the open-loop failure classifier ONCE (or on first iter).
+            if it == 0:
+                print(f"  [BNN-C] Training failure classifier on "
+                      f"{min(args.bnn_c_proxy_n, n):,} open-loop samples…", flush=True)
+                proxy_idx = rng.choice(n, min(args.bnn_c_proxy_n, n), replace=False)
+                bnn_c_classifier = train_failure_classifier(
+                    X_proxy           = X_all[proxy_idx].astype(np.float32),
+                    y_proxy           = y_cv[proxy_idx].astype(np.float32),
+                    failure_threshold = args.bnn_c_failure_threshold,
+                    epochs            = args.bnn_c_cls_epochs,
+                    lr                = args.lr,
+                    weight_decay      = args.weight_decay,
+                    p_drop            = args.dropout,
+                    device            = device,
+                    random_state      = args.random_state,
+                )
+                print("  [BNN-C] Classifier trained.", flush=True)
+
+            # Train closed-loop BNN on current train set
+            from utils.nuplan.bnn_utils import HeteroBNNEmbedding, train_bnn
+            cl_bnn = HeteroBNNEmbedding(
+                input_dim=X_all.shape[1], p_drop=args.dropout
+            ).to(device)
+            train_bnn(
+                cl_bnn, X_train.astype(np.float32), y_train.astype(np.float32),
+                epochs=args.bnn_epochs, lr=args.lr,
+                weight_decay=args.weight_decay, device=device,
+            )
+
+            batch_local = bnn_c_acquisition(
+                pool_global_idx   = pool_idx,
+                X_all             = X_all,
+                y_cv              = y_cv,
+                classifier        = bnn_c_classifier,
+                cl_bnn            = cl_bnn,
+                batch_size        = args.batch_acq_size,
+                device            = device,
+                success_threshold = args.bnn_c_success_threshold,
+                n_mc_classifier   = args.bnn_c_n_mc,
+                n_mc_bnn          = args.bnn_c_n_mc,
+                random_state      = args.random_state + it,
+            )
+            batch_global_hf = pool_idx[batch_local]
+            batch_global_lf = np.array([], dtype=int)
         elif args.baseline == "bams_encoded":
-            # Build GP on encoded space using current HF observations
+            # Build augmented GP on encoded space using HF + LF observations.
+            #
+            # New API (bams_baseline_augmented): one joint GP over [z, fidelity].
+            #   fidelity_code = 1.0 → high-fidelity (closed_loop_TTC)
+            #   fidelity_code = 0.0 → low-fidelity  (open_loop_TTC)
+            #
+            # Training data is the union of all HF and LF observations,
+            # each row augmented with its fidelity code.
             from utils.nuplan.gp_utils_nuplan import train_gp_nuplan
 
             hf_idx_arr = np.array(sorted(hf_observed), int)
-            Z_train_hf = Z_encoded[hf_idx_arr]
-            y_train_hf = y_target[hf_idx_arr]
+            lf_idx_arr = np.array(sorted(lf_observed), int)
 
-            # Use a subset for GP tractability
-            if len(hf_idx_arr) > args.bams_gp_max_train:
-                sub = rng.choice(len(hf_idx_arr), args.bams_gp_max_train, replace=False)
-                Z_train_hf = Z_train_hf[sub]
-                y_train_hf = y_train_hf[sub]
+            # Build augmented training inputs [z, m] and labels
+            Z_hf_aug = np.concatenate(
+                [Z_encoded[hf_idx_arr], np.ones((len(hf_idx_arr), 1))], axis=1
+            )
+            y_hf = y_target[hf_idx_arr]
+
+            if len(lf_idx_arr) > 0:
+                Z_lf_aug = np.concatenate(
+                    [Z_encoded[lf_idx_arr], np.zeros((len(lf_idx_arr), 1))], axis=1
+                )
+                y_lf = y_cv[lf_idx_arr]
+                Z_train_aug = np.concatenate([Z_hf_aug, Z_lf_aug], axis=0)
+                y_train_aug = np.concatenate([y_hf, y_lf], axis=0)
+            else:
+                Z_train_aug = Z_hf_aug
+                y_train_aug = y_hf
+
+            # Subsample for GP tractability
+            if len(Z_train_aug) > args.bams_gp_max_train:
+                sub = rng.choice(len(Z_train_aug), args.bams_gp_max_train,
+                                 replace=False)
+                Z_train_aug = Z_train_aug[sub]
+                y_train_aug = y_train_aug[sub]
+
+            print(f"  [BAMS] Training augmented GP on {len(Z_train_aug)} pts "
+                  f"(d={Z_train_aug.shape[1]})…", flush=True)
 
             try:
-                gp_hf = train_gp_nuplan(Z_train_hf, y_train_hf)
+                gp_mf = train_gp_nuplan(
+                    Z_train_aug.astype(np.float64),
+                    y_train_aug.astype(np.float64),
+                )
             except Exception as e:
-                print(f"[WARN] GP training failed ({e}); falling back to random.")
+                print(f"[WARN] Augmented GP training failed ({e}); "
+                      f"falling back to random.")
                 batch_global_hf = pool_idx[
                     random_acquisition(X_all[pool_idx], args.batch_acq_size, rng)
                 ]
                 batch_global_lf = np.array([], dtype=int)
             else:
+                # n_hf_min    = max(1, args.batch_acq_size // 2)
+                bams_budget = args.batch_acq_size 
                 hf_local, lf_local = _bams_encoded_acquisition(
                     pool_global_idx = pool_idx,
                     Z_encoded       = Z_encoded,
                     y_target        = y_target,
                     y_cv            = y_cv,
-                    gp_hf           = gp_hf,
-                    gp_lf           = gp_hf,   # same GP; LF adds noise implicitly
-                    batch_size      = args.batch_acq_size,
+                    gp_mf           = gp_mf,
+                    batch_size      = bams_budget,
                     threshold       = args.bams_threshold,
                     lf_cost         = args.bams_lf_cost,
                     n_clusters      = args.bams_n_clusters,
@@ -330,7 +397,7 @@ def main(args):
 
         elif args.baseline == "scout":
             # Full SCOUT pipeline (MI + BNN-CV), matching 3_combine.py exactly
-            scout_out = Path(args.output_dir)
+            # scout_out = Path(args.output_dir)
             run_scout(
                 df               = df,
                 X_all            = X_all,
@@ -339,7 +406,7 @@ def main(args):
                 Z_tsne           = Z_tsne,
                 vis_idx          = vis_idx,
                 initial_idx      = initial_idx,
-                output_dir       = scout_out,
+                output_dir       = out,
                 n_acq_iters      = args.n_acq_iters,
                 batch_acq_size   = args.batch_acq_size,
                 candidate_pool_size = args.candidate_pool_size,
@@ -387,6 +454,9 @@ def main(args):
         # with the expensive real metric).
         if len(batch_global_hf) == 0 and len(batch_global_lf) == 0:
             print(f"[WARN] Iteration {it}: no new points. Continuing.")
+            # Save even on empty iteration so file always exists
+            if args.baseline != "scout":
+                np.save(out / "train_indices.npy", train_idx)
             continue
 
         selected_mask[batch_global_hf] = True
@@ -394,13 +464,19 @@ def main(args):
         # train_idx tracks ALL evaluated points (HF + LF) for plotting.
         # hf_train_idx tracks only HF points used to train the model.
         all_new = np.concatenate([batch_global_hf, batch_global_lf])
-        train_idx = np.concatenate([train_idx, all_new])
+        train_idx = np.concatenate([train_idx, batch_global_hf])
+
+        # train_idx = np.concatenate([train_idx, all_new])
         hf_observed.update(batch_global_hf.tolist())
         lf_observed.update(batch_global_lf.tolist())
 
         print(f"  HF selected={len(batch_global_hf)}  "
               f"LF selected={len(batch_global_lf)}  "
               f"TTC(HF)={y_target[batch_global_hf].tolist() if len(batch_global_hf) else []}")
+
+        # ── Save incrementally after every iteration ──────────────────────
+        if args.baseline != "scout":
+            np.save(out / "train_indices.npy", train_idx)
 
         # ── Optional cumulative plot ───────────────────────────────────────
         if args.make_tsne_plots:
@@ -430,6 +506,8 @@ def main(args):
     final_size = len(np.load(out / "train_indices.npy")) if args.baseline == "scout" else len(train_idx)
     print(f"\n[DONE]  baseline={args.baseline}  "
           f"final_train_size={final_size:,}  outputs → {out}")
+    print(f"[DONE]  train_indices.npy → {out / 'train_indices.npy'}")
+    print(f"[DONE]  file exists: {(out / 'train_indices.npy').exists()}")
 
 
 # ---------------------------------------------------------------------------
@@ -443,7 +521,7 @@ def build_parser():
     add_common_args(p)
 
     p.add_argument("--baseline", type=str, required=True,
-                   choices=["random", "is", "bnn_cv", "bams_encoded", "scout"],
+                   choices=["random", "is", "bnn_cv", "bams_encoded", "scout", "bnn_c"],
                    help=(
                        "random       — uniform random\n"
                        "is           — importance sampling via sim TTC\n"
@@ -453,7 +531,7 @@ def build_parser():
 
     # AL loop
     p.add_argument("--n-acq-iters",         type=int,   default=10)
-    p.add_argument("--batch-acq-size",       type=int,   default=10)
+    p.add_argument("--batch-acq-size",       type=int,   default=5)
     p.add_argument("--candidate-pool-size",  type=int,   default=5000)
     p.add_argument("--remove-unknown",       action="store_true")
 
@@ -496,6 +574,19 @@ def build_parser():
     p.add_argument("--tau-scale",       type=float, default=1.0)
     p.add_argument("--novelty-radius",  type=float, default=1.5)
     p.add_argument("--gamma",           type=float, default=1.0)
+
+    # BNN-C hyperparameters
+    p.add_argument("--bnn-c-proxy-n",          type=int,   default=20_000,
+                   help="Number of open-loop proxy samples for classifier training")
+    p.add_argument("--bnn-c-failure-threshold", type=float, default=0.3,
+                   help="open_loop_TTC <= this → failure label for classifier")
+    p.add_argument("--bnn-c-success-threshold", type=float, default=0.5,
+                   help="p_fail < this → predicted success (kept for clustering)")
+    p.add_argument("--bnn-c-cls-epochs",        type=int,   default=1000,
+                   help="Epochs for open-loop failure classifier training")
+    p.add_argument("--bnn-c-n-mc",              type=int,   default=20,
+                   help="MC-dropout samples for classifier + CL-BNN prediction")
+
 
     return p
 
